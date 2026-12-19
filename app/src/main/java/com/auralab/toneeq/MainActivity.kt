@@ -409,8 +409,11 @@ private class EqualizerView(
         paint.shader = null
 
         drawText(canvas, "15-BAND RESPONSE", graph.left + 12f, graph.top - 7f, 8f, cyan, bold = true)
-        drawText(canvas, "DEVICE: ${engine.frequenciesHz.size} BANDS",
-            graph.right - 12f, graph.top - 7f, 8f, muted, bold = true, alignRight = true)
+        val deviceLabel = if (engine.available) "DEVICE: ${engine.frequenciesHz.size} BANDS"
+            else "DEVICE: UNAVAILABLE"
+        drawText(canvas, deviceLabel,
+            graph.right - 12f, graph.top - 7f, 8f,
+            if (engine.available) muted else accent, bold = true, alignRight = true)
 
         val dbRange = 12f
         val labelsDb = listOf(12, 6, 0, -6, -12)
