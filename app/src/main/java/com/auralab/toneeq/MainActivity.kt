@@ -2,9 +2,12 @@ package com.auralab.toneeq
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.View
 import android.media.audiofx.Equalizer
+import android.media.audiofx.Visualizer
 import kotlin.math.exp
 import kotlin.math.ln
 
@@ -35,9 +38,45 @@ class MainActivity : Activity() {
             override fun showStatus() = showStatusDialog()
         })
         setContentView(eqView)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            eqView.startVisualizer()
+        } else {
+            explainAudioPermission()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::eqView.isInitialized &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            eqView.startVisualizer()
+        }
+    }
+
+    override fun onPause() {
+        if (::eqView.isInitialized) eqView.stopVisualizer()
+        super.onPause()
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_AUDIO_PERMISSION) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                eqView.startVisualizer()
+            } else {
+                eqView.setVisualizerPermissionDenied()
+            }
+        }
     }
 
     override fun onDestroy() {
+        if (::eqView.isInitialized) eqView.stopVisualizer()
         if (::engine.isInitialized) engine.release()
         super.onDestroy()
     }
@@ -57,6 +96,7 @@ class MainActivity : Activity() {
             .setMessage(
                 "Equalizer output-mix Android dengan band yang tersedia dari perangkat. " +
                     "Sentuh sebuah titik lalu geser vertikal untuk mengubah gain. " +
+                    "Visualizer membutuhkan izin audio untuk membaca spektrum output yang sedang diputar. " +
                     "Efek ini hanya bekerja jika firmware menyediakan akses equalizer global."
             )
             .setPositiveButton("Mengerti", null)
@@ -69,6 +109,26 @@ class MainActivity : Activity() {
             .setMessage(engine.status)
             .setPositiveButton("Tutup", null)
             .show()
+    }
+
+    private fun explainAudioPermission() {
+        AlertDialog.Builder(this)
+            .setTitle("Visualizer audio")
+            .setMessage(
+                "Izin audio diperlukan untuk menampilkan spektrum output yang sedang diputar. " +
+                    "Audio tidak direkam atau disimpan."
+            )
+            .setPositiveButton("Lanjutkan") { _, _ ->
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO_PERMISSION)
+            }
+            .setNegativeButton("Nanti") { _, _ ->
+                eqView.setVisualizerPermissionDenied()
+            }
+            .show()
+    }
+
+    companion object {
+        private const val REQUEST_AUDIO_PERMISSION = 1001
     }
 }
 
@@ -85,6 +145,8 @@ private class GlobalEqEngine(context: android.content.Context) {
     var frequenciesHz: List<Int> = standardFrequencies
         private set
     var gainsDb: MutableList<Int> = MutableList(15) { 0 }
+        private set
+    var deviceBandCount: Int = 0
         private set
     var minDb: Int = -12
         private set
@@ -122,6 +184,7 @@ private class GlobalEqEngine(context: android.content.Context) {
             deviceFrequenciesHz = (0 until count).map { index ->
                 (candidate.getCenterFreq(index.toShort()) / 1_000).coerceAtLeast(20)
             }
+            deviceBandCount = count
             minDb = range[0].toInt() / 100
             maxDb = range[1].toInt() / 100
             val saved = preferences.getString("gains", null)
@@ -348,6 +411,9 @@ private class EqualizerView(
     private var dragMode = ""
     private var abButton = android.graphics.RectF()
     private var enableButton = android.graphics.RectF()
+    private var visualizer: Visualizer? = null
+    @Volatile private var visualizerLevels = FloatArray(standardFrequencies.size)
+    private var visualizerStatus = "VISUALIZER MENUNGGU IZIN AUDIO"
     private val graphBandFrequencies = listOf(
         25, 40, 63, 100, 160, 250, 400, 630, 1_000, 1_600, 2_500, 4_000, 6_300, 10_000, 16_000
     )
@@ -360,6 +426,80 @@ private class EqualizerView(
     init {
         isFocusable = true
         contentDescription = "Tone EQ, equalizer output-mix perangkat"
+    }
+
+    fun startVisualizer() {
+        if (visualizer != null) return
+        var candidate: Visualizer? = null
+        try {
+            val capture = Visualizer(0)
+            candidate = capture
+            capture.captureSize = Visualizer.getCaptureSizeRange()[1]
+            capture.setDataCaptureListener(
+                object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(
+                        visualizer: Visualizer?,
+                        waveform: ByteArray?,
+                        samplingRate: Int
+                    ) = Unit
+
+                    override fun onFftDataCapture(
+                        visualizer: Visualizer?,
+                        fft: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                        if (fft == null || samplingRate <= 0 || fft.isEmpty()) return
+                        val fftSize = fft.size
+                        val sampleRateHz = samplingRate / 1_000.0
+                        val levels = FloatArray(standardFrequencies.size)
+                        standardFrequencies.forEachIndexed { index, frequency ->
+                            val bin = (frequency * fftSize / sampleRateHz)
+                                .toInt()
+                                .coerceIn(1, (fftSize / 2 - 1).coerceAtLeast(1))
+                            val real = fft.getOrElse(bin * 2) { 0 }.toDouble()
+                            val imaginary = fft.getOrElse(bin * 2 + 1) { 0 }.toDouble()
+                            val magnitude = kotlin.math.sqrt(real * real + imaginary * imaginary)
+                            levels[index] = (magnitude / 48.0).coerceIn(0.0, 1.0).toFloat()
+                        }
+                        visualizerLevels = levels
+                        postInvalidateOnAnimation()
+                    }
+                },
+                Visualizer.getMaxCaptureRate(),
+                false,
+                true
+            )
+            capture.enabled = true
+            visualizer = capture
+            visualizerStatus = "LIVE AUDIO SPECTRUM"
+        } catch (_: RuntimeException) {
+            candidate?.release()
+            visualizer = null
+            visualizerStatus = "VISUALIZER TIDAK DIDUKUNG PERANGKAT"
+        }
+        invalidate()
+    }
+
+    fun setVisualizerPermissionDenied() {
+        visualizerStatus = "IZIN AUDIO DIBUTUHKAN UNTUK VISUALIZER"
+        invalidate()
+    }
+
+    fun stopVisualizer() {
+        visualizer?.let {
+            try {
+                it.enabled = false
+            } finally {
+                it.release()
+            }
+        }
+        visualizer = null
+        visualizerLevels = FloatArray(standardFrequencies.size)
+    }
+
+    override fun onDetachedFromWindow() {
+        stopVisualizer()
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
@@ -433,7 +573,7 @@ private class EqualizerView(
         paint.shader = null
 
         drawText(canvas, "15-BAND RESPONSE", graph.left + 12f, graph.top - 7f, 8f, cyan, bold = true)
-        val deviceLabel = if (engine.available) "DEVICE: ${engine.frequenciesHz.size} BANDS"
+        val deviceLabel = if (engine.available) "DEVICE: ${engine.deviceBandCount} BANDS"
             else "DEVICE: UNAVAILABLE"
         drawText(canvas, deviceLabel,
             graph.right - 12f, graph.top - 7f, 8f,
@@ -461,6 +601,32 @@ private class EqualizerView(
                 else -> frequency.toString()
             }, x, graph.bottom - 8f, 8f, muted, center = true)
         }
+
+        val visualizerBaseline = graph.bottom - 19f
+        val maxVisualizerHeight = (graph.height() * 0.18f).coerceAtMost(38f)
+        visualizerLevels.forEachIndexed { index, level ->
+            val x = frequencyX(standardFrequencies[index].toDouble())
+            val barHeight = (level * maxVisualizerHeight).coerceAtLeast(2f)
+            paint.color = 0x8069E6D2.toInt()
+            canvas.drawRoundRect(
+                x - 3f,
+                visualizerBaseline - barHeight,
+                x + 3f,
+                visualizerBaseline,
+                3f,
+                3f,
+                paint
+            )
+        }
+        drawText(
+            canvas,
+            visualizerStatus,
+            graph.left + 12f,
+            graph.bottom - 5f,
+            7f,
+            if (visualizer != null) cyan else muted,
+            bold = true
+        )
 
         graphBandFrequencies.forEachIndexed { index, frequency ->
             val x = frequencyX(frequency.toDouble())

@@ -26,7 +26,9 @@ does not claim that audio is being processed. Band count, frequencies, and gain
 range vary by device. This is a graphic equalizer, not a fully parametric EQ;
 the plotted curve and 15-band graph are estimates based on the reported bands.
 The graph visualizes 15 standard frequency points, while editable controls
-reflect the bands actually exposed by the device.
+reflect the bands actually exposed by the device. The live output spectrum
+visualizer requires the Android audio permission and depends on firmware
+support for a global output-mix visualizer.
 
 Android does not provide a general public API for reliably inserting a custom
 parametric processor into every app's audio output across Android 7 and newer.
