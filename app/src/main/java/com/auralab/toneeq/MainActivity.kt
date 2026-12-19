@@ -8,6 +8,11 @@ import android.media.audiofx.Equalizer
 import kotlin.math.exp
 import kotlin.math.ln
 
+private val standardFrequencies = listOf(
+    25, 40, 63, 100, 160, 250, 400, 630, 1_000,
+    1_600, 2_500, 4_000, 6_300, 10_000, 16_000
+)
+
 class MainActivity : Activity() {
     private lateinit var engine: GlobalEqEngine
     private lateinit var eqView: EqualizerView
@@ -70,15 +75,16 @@ class MainActivity : Activity() {
 private class GlobalEqEngine(context: android.content.Context) {
     private val preferences = context.getSharedPreferences("tone_eq", android.content.Context.MODE_PRIVATE)
     private var effect: Equalizer? = null
+    private var deviceFrequenciesHz: List<Int> = emptyList()
     private var history = mutableListOf<List<Int>>()
     private var historyIndex = -1
     private var editStart: List<Int>? = null
     private var aSnapshot: List<Int>? = null
     private var bSnapshot: List<Int>? = null
 
-    var frequenciesHz: List<Int> = listOf(60, 250, 1_000, 4_000, 12_000)
+    var frequenciesHz: List<Int> = standardFrequencies
         private set
-    var gainsDb: MutableList<Int> = mutableListOf(0, 0, 0, 0, 0)
+    var gainsDb: MutableList<Int> = MutableList(15) { 0 }
         private set
     var minDb: Int = -12
         private set
@@ -113,7 +119,7 @@ private class GlobalEqEngine(context: android.content.Context) {
                 return
             }
 
-            frequenciesHz = (0 until count).map { index ->
+            deviceFrequenciesHz = (0 until count).map { index ->
                 (candidate.getCenterFreq(index.toShort()) / 1_000).coerceAtLeast(20)
             }
             minDb = range[0].toInt() / 100
@@ -121,8 +127,23 @@ private class GlobalEqEngine(context: android.content.Context) {
             val saved = preferences.getString("gains", null)
                 ?.split(",")
                 ?.mapNotNull { it.toIntOrNull() }
-            gainsDb = MutableList(count) { index ->
-                (saved?.getOrNull(index) ?: 0).coerceIn(minDb, maxDb)
+            gainsDb = if (saved != null && saved.size == 15) {
+                MutableList(15) { index ->
+                    (saved.getOrNull(index) ?: 0).coerceIn(minDb, maxDb)
+                }
+            } else {
+                MutableList(15) { index ->
+                    val legacy = if (saved != null && saved.size >= 5) {
+                        saved.take(5)
+                    } else {
+                        List(5) { 0 }
+                    }
+                    interpolateValues(
+                        standardFrequencies[index],
+                        referenceFrequencies,
+                        legacy.map { it.coerceIn(minDb, maxDb) }
+                    )
+                }
             }
             enabled = preferences.getBoolean("enabled", true)
             available = true
@@ -131,7 +152,7 @@ private class GlobalEqEngine(context: android.content.Context) {
             if (available) {
                 remember(gainsDb.toList())
                 status = if (enabled) {
-                    "Equalizer output-mix aktif • ${count} band • frekuensi bergantung perangkat."
+                    "Equalizer output-mix aktif • 15-band interface • perangkat menyediakan ${count} band."
                 } else {
                     "Equalizer output-mix tersedia, tetapi sedang di-bypass."
                 }
@@ -161,7 +182,7 @@ private class GlobalEqEngine(context: android.content.Context) {
         if (gainsDb[index] == bounded) return
         gainsDb[index] = bounded
         try {
-            effect?.setBandLevel(index.toShort(), (bounded * 100).toShort())
+            applyAll()
         } catch (error: RuntimeException) {
             status = "Gagal mengubah band audio: ${error.message ?: error.javaClass.simpleName}"
             available = false
@@ -213,18 +234,13 @@ private class GlobalEqEngine(context: android.content.Context) {
         if (!available) return
         beginEdit()
         val reference = when (name) {
-            "Bass" -> listOf(5, 4, 1, -1, -2)
-            "Vocal" -> listOf(-2, -1, 3, 3, 1)
-            "Bright" -> listOf(-2, -1, 0, 3, 4)
-            else -> listOf(0, 0, 0, 0, 0)
+            "Bass" -> listOf(7, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, -1, -1, -2, -2)
+            "Vocal" -> listOf(-3, -2, -2, -1, 0, 2, 4, 5, 4, 3, 2, 1, 0, -1, -2)
+            "Bright" -> listOf(-3, -3, -2, -2, -1, 0, 1, 2, 3, 4, 5, 5, 4, 3, 2)
+            else -> List(15) { 0 }
         }
         frequenciesHz.indices.forEach { index ->
-            val position = logPosition(frequenciesHz[index], referenceFrequencies)
-            val scaled = position.coerceIn(0.0, (reference.size - 1).toDouble())
-            val left = scaled.toInt()
-            val right = (left + 1).coerceAtMost(reference.lastIndex)
-            val value = reference[left] + (reference[right] - reference[left]) * (scaled - left)
-            setGain(index, value.toInt())
+            setGain(index, reference[index])
         }
         endEdit()
     }
@@ -264,7 +280,8 @@ private class GlobalEqEngine(context: android.content.Context) {
     private fun applyAll() {
         val current = effect ?: return
         try {
-            gainsDb.forEachIndexed { index, gain ->
+            deviceFrequenciesHz.forEachIndexed { index, frequency ->
+                val gain = interpolateValues(frequency, frequenciesHz, gainsDb)
                 current.setBandLevel(index.toShort(), (gain.coerceIn(minDb, maxDb) * 100).toShort())
             }
         } catch (error: RuntimeException) {
@@ -286,20 +303,27 @@ private class GlobalEqEngine(context: android.content.Context) {
         preferences.edit().putString("gains", gainsDb.joinToString(",")).apply()
     }
 
-    private fun logPosition(value: Int, points: List<Int>): Double {
-        if (value <= points.first()) return 0.0
-        for (index in 0 until points.lastIndex) {
-            if (value <= points[index + 1]) {
-                val ratio = ln(value.toDouble() / points[index]) /
-                    ln(points[index + 1].toDouble() / points[index])
-                return index + ratio
-            }
-        }
-        return (points.lastIndex).toDouble()
-    }
-
     companion object {
         private val referenceFrequencies = listOf(60, 250, 1_000, 4_000, 12_000)
+
+        private fun interpolateValues(
+            frequency: Int,
+            points: List<Int>,
+            values: List<Int>
+        ): Int {
+            if (points.isEmpty() || values.isEmpty()) return 0
+            if (frequency <= points.first()) return values.first()
+            for (index in 0 until points.lastIndex) {
+                if (frequency <= points[index + 1]) {
+                    val ratio = ln(frequency.toDouble() / points[index]) /
+                        ln(points[index + 1].toDouble() / points[index])
+                    val interpolated = values[index] +
+                        (values[index + 1] - values[index]) * ratio
+                    return interpolated.toInt()
+                }
+            }
+            return values.last()
+        }
     }
 }
 
