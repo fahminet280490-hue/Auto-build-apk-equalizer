@@ -24,7 +24,9 @@ device firmware do not guarantee that third-party apps can control a global
 output effect. On unsupported devices the app displays the reported reason and
 does not claim that audio is being processed. Band count, frequencies, and gain
 range vary by device. This is a graphic equalizer, not a fully parametric EQ;
-the plotted curve is an estimate based on the reported bands.
+the plotted curve and 15-band graph are estimates based on the reported bands.
+The graph visualizes 15 standard frequency points, while editable controls
+reflect the bands actually exposed by the device.
 
 Android does not provide a general public API for reliably inserting a custom
 parametric processor into every app's audio output across Android 7 and newer.

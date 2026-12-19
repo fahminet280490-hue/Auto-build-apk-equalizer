@@ -324,6 +324,9 @@ private class EqualizerView(
     private var dragMode = ""
     private var abButton = android.graphics.RectF()
     private var enableButton = android.graphics.RectF()
+    private val graphBandFrequencies = listOf(
+        25, 40, 63, 100, 160, 250, 400, 630, 1_000, 1_600, 2_500, 4_000, 6_300, 10_000, 16_000
+    )
     private val background = 0xFF111217.toInt()
     private val panel = 0xFF191B22.toInt()
     private val muted = 0xFF8A8D9A.toInt()
@@ -358,7 +361,7 @@ private class EqualizerView(
     private fun drawHeader(canvas: android.graphics.Canvas, width: Float) {
         drawText(canvas, "TONE", 20f, 29f, 15f, cyan, bold = true)
         drawText(canvas, "EQ", 70f, 29f, 15f, accent, bold = true)
-        drawText(canvas, "DEVICE OUTPUT  /  GLOBAL MIX", 20f, 49f, 8f, muted, bold = true)
+        drawText(canvas, "15-BAND GRAPH  /  DEVICE OUTPUT", 20f, 49f, 8f, muted, bold = true)
 
         val right = width - 16f
         enableButton = android.graphics.RectF(right - 73f, 12f, right, 40f)
@@ -405,6 +408,13 @@ private class EqualizerView(
         canvas.drawRoundRect(rect, 12f, 12f, paint)
         paint.shader = null
 
+        drawText(canvas, "15-BAND RESPONSE", graph.left + 12f, graph.top - 7f, 8f, cyan, bold = true)
+        val deviceLabel = if (engine.available) "DEVICE: ${engine.frequenciesHz.size} BANDS"
+            else "DEVICE: UNAVAILABLE"
+        drawText(canvas, deviceLabel,
+            graph.right - 12f, graph.top - 7f, 8f,
+            if (engine.available) muted else accent, bold = true, alignRight = true)
+
         val dbRange = 12f
         val labelsDb = listOf(12, 6, 0, -6, -12)
         labelsDb.forEach { db ->
@@ -426,6 +436,35 @@ private class EqualizerView(
                 10_000 -> "10k"
                 else -> frequency.toString()
             }, x, graph.bottom - 8f, 8f, muted, center = true)
+        }
+
+        graphBandFrequencies.forEachIndexed { index, frequency ->
+            val x = frequencyX(frequency.toDouble())
+            val gain = engine.responseAt(frequency.toDouble()).coerceIn(-12.0, 12.0).toFloat()
+            val y = graphCenterY() - gain / dbRange * (graph.height() * 0.44f)
+            val previous = graphBandFrequencies.getOrElse(index - 1) { frequency }
+            val next = graphBandFrequencies.getOrElse(index + 1) { frequency }
+            val spacing = when (index) {
+                0 -> ln(next.toDouble() / frequency)
+                graphBandFrequencies.lastIndex -> ln(frequency.toDouble() / previous)
+                else -> (ln(frequency.toDouble() / previous) + ln(next.toDouble() / frequency)) / 2.0
+            }
+            val barWidth = (spacing / ln(1_000.0) * graph.width() * 0.52)
+                .toFloat().coerceIn(3.5f, 9f)
+            paint.color = when {
+                gain > 0.2f -> 0xCC69E6D2.toInt()
+                gain < -0.2f -> 0xCCFFC857.toInt()
+                else -> 0x885B6070.toInt()
+            }
+            canvas.drawRoundRect(
+                x - barWidth / 2f,
+                minOf(graphCenterY(), y),
+                x + barWidth / 2f,
+                maxOf(graphCenterY(), y),
+                barWidth / 2f,
+                barWidth / 2f,
+                paint
+            )
         }
 
         val response = android.graphics.Path()
